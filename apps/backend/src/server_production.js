@@ -142,6 +142,8 @@ const helmetHandler = securityHeaders({
       'img-src': ["'self'", 'data:', 'blob:', 'https:'],
       'media-src': ["'self'", 'blob:'],
       'connect-src': ["'self'", 'https:', 'wss:', 'ws:'],
+      'worker-src': ["'self'", 'blob:'],
+      'child-src': ["'self'", 'blob:'],
       'frame-ancestors': ["'none'"]
     }
   },

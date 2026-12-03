@@ -43,9 +43,7 @@ class RedisRateLimiter {
     // Production never enables ENABLE_TEST_ENDPOINTS.
     if (process.env.VAAYU_OTP_CONSOLE === 'true' || (process.env.NODE_ENV !== 'production' && process.env.ENABLE_TEST_ENDPOINTS === 'true')) {
       const qaDefaultLimit = Number(process.env.VAAYU_QA_RATE_LIMIT_DEFAULT);
-      if (Number.isInteger(qaDefaultLimit) && qaDefaultLimit >= 60 && qaDefaultLimit <= 1000) {
-        this.ROUTE_CONFIGS.default.maxRequests = qaDefaultLimit;
-      }
+      this.ROUTE_CONFIGS.default.maxRequests = (Number.isInteger(qaDefaultLimit) && qaDefaultLimit >= 60 && qaDefaultLimit <= 1000) ? qaDefaultLimit : 300;
       this.ROUTE_CONFIGS['auth:otp:send'].maxRequests = 50;
       this.ROUTE_CONFIGS['auth:otp:verify'].maxRequests = 60;
       this.ROUTE_CONFIGS['auth:admin-login'].maxRequests = 50;

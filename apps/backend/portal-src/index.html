@@ -19,9 +19,12 @@
   <!-- Babel Compiler CDN for JSX -->
   <script src="https://unpkg.com/@babel/standalone@8.0.7/babel.min.js" integrity="sha384-oO1UkcqdSTjrtWIjKpx1K6eE5I0WAXPWoezFn46CIHNoN6+CGVMK+GNSaDdkJ+u5" crossorigin="anonymous"></script>
 
-  <!-- Leaflet CSS & JS -->
+  <!-- Leaflet + MapLibre GL JS Vector Engine -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous"/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" crossorigin="anonymous"/>
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.0.21/leaflet-maplibre-gl.js" crossorigin="anonymous"></script>
   <script src="/map-engine.js"></script>
 
   <!-- FontAwesome Icons -->
@@ -180,6 +183,7 @@
       // Active Trip State & History
       const [activeTrip, setActiveTrip] = useState(null);
       const [tripHistory, setTripHistory] = useState([]);
+      const [nearbyVehiclesCount, setNearbyVehiclesCount] = useState(null);
       const [showSupportModal, setShowSupportModal] = useState(false);
       const [supportTicketNotice, setSupportTicketNotice] = useState('');
       const [copiedOtp, setCopiedOtp] = useState(false);
@@ -842,10 +846,15 @@
 
             if (!mapInstance.current && mapRef.current) {
               mapInstance.current = L.map(mapRef.current).setView([pickupCoords.lat, pickupCoords.lng], 13);
-              L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-                maxZoom: 19,
-                attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors'
-              }).addTo(mapInstance.current);
+              if (window.VaayuMapEngine && typeof window.VaayuMapEngine.attachBaseLayer === 'function') {
+                window.VaayuMapEngine.attachBaseLayer(mapInstance.current, { style: 'dark' });
+              } else {
+                L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+                  maxZoom: 20,
+                  subdomains: 'abcd',
+                  attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
+                }).addTo(mapInstance.current);
+              }
             }
 
             if (mapInstance.current) {
@@ -859,13 +868,16 @@
                 stopMarkersRef.current = [];
               }
 
-              // Display simulated nearby active fleet on HOME screen map (VEHICLE ONLY - NO BOX OVERLAY)
+              // Display live nearby active fleet from backend on HOME screen map
               if (bookingStep === 'HOME') {
                 fetch(`/api/drivers/nearby?lat=${pickupCoords.lat}&lng=${pickupCoords.lng}&radiusKm=5`)
                   .then(r => r.json())
                   .then(data => {
-                    if (!mapInstance.current || !data.success) return;
-                    (data.drivers || []).forEach((d) => {
+                    if (!data.success) return;
+                    const list = data.drivers || [];
+                    setNearbyVehiclesCount(list.length);
+                    if (!mapInstance.current) return;
+                    list.forEach((d) => {
                       if (!Number.isFinite(d.lat) || !Number.isFinite(d.lng)) return;
                       const nm = L.marker([d.lat, d.lng], {
                         icon: L.divIcon({
@@ -1405,7 +1417,7 @@
                     <div className="lg:col-span-7 bg-slate-900 p-3 rounded-2xl border border-slate-800 shadow-2xl flex flex-col min-h-[500px]">
                       <div className="px-3 py-2 text-xs font-bold text-slate-400 uppercase flex justify-between items-center border-b border-slate-800/80 mb-2">
                         <span><i className="fa-solid fa-map-pin text-cyan-400 mr-2"></i> Real-Time Live Driver Tracking</span>
-                        <span className="text-cyan-400 font-mono text-[10px]">OpenStreetMap + Leaflet</span>
+                        <span className="text-cyan-400 font-mono text-[10px]">MapLibre Vector + CARTO</span>
                       </div>
                       <div className="flex-1 rounded-xl overflow-hidden relative">
                         <div ref={mapRef} id="map"></div>
@@ -1562,7 +1574,7 @@
                               </h3>
                             </div>
                             <span className="px-3 py-1 bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 text-[10px] font-mono font-bold rounded-xl">
-                              📡 14 Vaayu Vehicles Active Nearby
+                              📡 {nearbyVehiclesCount !== null ? `${nearbyVehiclesCount} VAAYU Vehicle${nearbyVehiclesCount === 1 ? '' : 's'} Active Nearby` : 'Live Fleet Radar Active'}
                             </span>
                           </div>
 

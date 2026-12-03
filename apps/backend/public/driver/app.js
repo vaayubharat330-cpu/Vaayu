@@ -1571,6 +1571,7 @@ async function loadDriverFromDatabase(driverId) {
         state.shiftStartTime = dbDriver.duty_start_time || dbDriver.dutyStartTime;
       }
       state.availableCashLimit = Number(dbDriver.available_cash_limit ?? dbDriver.availableCashLimit ?? 0);
+      if (Number.isFinite(Number(dbDriver.currentLat)) && Number.isFinite(Number(dbDriver.currentLng))) { driverLat = Number(dbDriver.currentLat); driverLng = Number(dbDriver.currentLng); }
       state.codCashInHand = Number(dbDriver.cod_cash_in_hand ?? dbDriver.codCashInHand ?? 0);
       state.customerTipsBalance = Number(dbDriver.customer_tips_balance ?? dbDriver.customerTipsBalance ?? 0);
       state.workingDaysMonth = Number(dbDriver.working_days_month ?? dbDriver.workingDaysMonth ?? 0);
@@ -1954,10 +1955,15 @@ function initMap() {
     attributionControl: true
   }).setView([driverLat, driverLng], 13);
 
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19,
-    attribution: '&copy; OpenStreetMap contributors'
-  }).addTo(map);
+  if (window.VaayuMapEngine && typeof window.VaayuMapEngine.attachBaseLayer === 'function') {
+    window.VaayuMapEngine.attachBaseLayer(map, { style: 'dark' });
+  } else {
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+      maxZoom: 20,
+      subdomains: 'abcd',
+      attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
+    }).addTo(map);
+  }
 
   L.control.zoom({ position: 'bottomright' }).addTo(map);
 

@@ -19,6 +19,10 @@
   font-family: inherit;
 }
 
+.vaayu-dark-tiles {
+  filter: invert(94%) hue-rotate(180deg) brightness(95%) contrast(92%) saturate(85%);
+}
+
 .leaflet-control-zoom {
   border: 1px solid #334155 !important;
   border-radius: 8px !important;

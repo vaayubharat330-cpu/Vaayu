@@ -40,6 +40,7 @@ body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
     .leaflet-top, .leaflet-bottom { z-index: 20 !important; }
     .no-scrollbar::-webkit-scrollbar { display: none; }
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .vaayu-dark-tiles { filter: invert(94%) hue-rotate(180deg) brightness(95%) contrast(92%) saturate(85%); }
 
 body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
     #map { height: 100%; width: 100%; min-height: 480px; border-radius: 1.25rem; z-index: 1; }

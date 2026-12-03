@@ -11,9 +11,12 @@
   <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
   <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
-  <!-- Leaflet CSS & JS CDN -->
+  <!-- Leaflet + MapLibre GL JS Vector Engine -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" crossorigin="anonymous"/>
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.0.21/leaflet-maplibre-gl.js" crossorigin="anonymous"></script>
   <script src="/map-engine.js"></script>
   <!-- FontAwesome Icons -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css"/>
@@ -102,10 +105,15 @@
             const container = document.getElementById('public-map-container');
             if (!container || mapRef.current) return;
             const map = L.map('public-map-container', { zoomControl: false }).setView(pickup, 13);
-            L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-              attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
-              maxZoom: 19
-            }).addTo(map);
+            if (window.VaayuMapEngine && typeof window.VaayuMapEngine.attachBaseLayer === 'function') {
+              window.VaayuMapEngine.attachBaseLayer(map, { style: 'dark' });
+            } else {
+              L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+                attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+                maxZoom: 20,
+                subdomains: 'abcd'
+              }).addTo(map);
+            }
 
             const pIcon = L.divIcon({ html: '<div style="font-size:24px;">📍</div>', className: 'pickup-pin' });
             markersRef.current.pickup = L.marker(pickup, { icon: pIcon }).addTo(map).bindPopup(`<b>Pickup: ${trip.pickupAddress || 'Origin'}</b>`);

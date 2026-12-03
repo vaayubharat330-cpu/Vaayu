@@ -12,9 +12,13 @@
   <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous" crossorigin></script>
 
 
-  <!-- Leaflet CSS & JS -->
+  <!-- Leaflet + MapLibre GL JS Vector Engine -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous"/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" crossorigin="anonymous"/>
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.0.21/leaflet-maplibre-gl.js" crossorigin="anonymous"></script>
+  <script src="/map-engine.js"></script>
 
   <!-- FontAwesome Icons -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css"/>
@@ -26,6 +30,7 @@
     .leaflet-top, .leaflet-bottom { z-index: 20 !important; }
     .no-scrollbar::-webkit-scrollbar { display: none; }
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .vaayu-dark-tiles { filter: invert(94%) hue-rotate(180deg) brightness(95%) contrast(92%) saturate(85%); }
   </style>
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen">
@@ -299,7 +304,7 @@
           return;
         }
         refreshAdminData();
-        const interval = setInterval(() => { if (!document.hidden) refreshAdminData(); }, 5000);
+        const interval = setInterval(() => { if (!document.hidden) refreshAdminData(); }, 15000);
         let ws = null;
         let reconnectTimer = null;
         let refreshDebounce = null;
@@ -325,7 +330,7 @@
                     refreshDebounce = setTimeout(() => {
                       refreshDebounce = null;
                       refreshAdminData();
-                    }, 800);
+                    }, 3000);
                   }
                 }
               } catch (_) {}
@@ -368,10 +373,15 @@
         }
         if (!mapInstance.current) {
           mapInstance.current = L.map(mapRef.current).setView([17.4401, 78.3489], 12);
-          L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            maxZoom: 19,
-            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors'
-          }).addTo(mapInstance.current);
+          if (window.VaayuMapEngine && typeof window.VaayuMapEngine.attachBaseLayer === 'function') {
+            window.VaayuMapEngine.attachBaseLayer(mapInstance.current, { style: 'dark' });
+          } else {
+            L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+              maxZoom: 20,
+              subdomains: 'abcd',
+              attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
+            }).addTo(mapInstance.current);
+          }
           mapMarkers.current = L.layerGroup().addTo(mapInstance.current);
         }
 
