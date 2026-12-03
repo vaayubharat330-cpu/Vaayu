@@ -181,6 +181,7 @@
       const [activeTrip, setActiveTrip] = useState(null);
       const [tripHistory, setTripHistory] = useState([]);
       const [showSupportModal, setShowSupportModal] = useState(false);
+      const [supportTicketNotice, setSupportTicketNotice] = useState('');
       const [copiedOtp, setCopiedOtp] = useState(false);
 
       // Wallet Balance State
@@ -452,11 +453,17 @@
       }, []);
 
       useEffect(() => {
-        if (!currentUser || !activeTrip?.id || ['DELIVERED', 'COMPLETED', 'CANCELLED', 'FAILED'].includes(activeTrip.status)) return;
+        if (!currentUser || !vaayuCustomerToken) return;
         let cancelled = false;
+        let ws = null;
+        let reconnectTimer = null;
+        const activeId = activeTrip?.id;
+        const isTerminal = !activeTrip || ['DELIVERED', 'COMPLETED', 'CANCELLED', 'FAILED'].includes(activeTrip.status);
+
         const refreshTrip = async () => {
+          if (!activeId || isTerminal) return;
           try {
-            const response = await fetch(`/api/trips/${encodeURIComponent(activeTrip.id)}`);
+            const response = await fetch(`/api/trips/${encodeURIComponent(activeId)}`);
             const data = await response.json();
             if (!cancelled && response.ok && data.success && data.trip) {
               setActiveTrip(data.trip);
@@ -464,8 +471,46 @@
             }
           } catch (_) {}
         };
-        const timer = window.setInterval(refreshTrip, 5000);
-        return () => { cancelled = true; window.clearInterval(timer); };
+
+        const connectWs = () => {
+          if (cancelled || !vaayuCustomerToken) return;
+          try {
+            const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            ws = new WebSocket(`${wsProtocol}//${window.location.host}/ws?token=${encodeURIComponent(vaayuCustomerToken)}`);
+            ws.onopen = () => {
+              if (cancelled) return;
+              try {
+                ws.send(JSON.stringify({ action: 'join', room: `customer:${currentUser.id}` }));
+                if (activeId) ws.send(JSON.stringify({ action: 'join', room: `trip:${activeId}` }));
+              } catch (_) {}
+            };
+            ws.onmessage = (event) => {
+              try {
+                const msg = JSON.parse(event.data);
+                if (msg.event === 'LIVE_TRIP_LOCATION' && msg.data && activeId && msg.data.tripId === activeId) {
+                  setActiveTrip(prev => prev && prev.id === activeId
+                    ? { ...prev, driver: { ...(prev.driver || {}), currentLat: msg.data.lat, currentLng: msg.data.lng } }
+                    : prev);
+                } else if (msg.event === 'delivery:state_changed' || msg.event === 'trip_cancelled') {
+                  refreshTrip();
+                  fetchHistory();
+                }
+              } catch (_) {}
+            };
+            ws.onclose = () => {
+              if (!cancelled) reconnectTimer = window.setTimeout(connectWs, 4000);
+            };
+          } catch (_) {}
+        };
+        connectWs();
+
+        const timer = !isTerminal ? window.setInterval(refreshTrip, 5000) : null;
+        return () => {
+          cancelled = true;
+          if (timer) window.clearInterval(timer);
+          if (reconnectTimer) window.clearTimeout(reconnectTimer);
+          if (ws) try { ws.close(); } catch (_) {}
+        };
       }, [currentUser?.id, activeTrip?.id, activeTrip?.status]);
 
       // Fuzzy & Distance-Aware Autocomplete Search with Ultra-Fast Response
@@ -767,12 +812,13 @@
             body: JSON.stringify({ amount: addVal, referenceId: `TOPUP_${currentUser.id}_${Date.now()}` })
           });
           const result = await response.json();
-          if (!response.ok || !result.success) throw new Error(result.error || 'Wallet top-up is unavailable.');
+          if (!response.ok || !result.success) throw new Error(result.error || 'Online wallet top-up requires Razorpay gateway. Switch to UPI/Cash or request Admin credit.');
           setWalletBalance(Number(result.walletBalance) || 0);
           setWalletMsg(result.message || `₹${addVal} wallet balance added.`);
           setTimeout(() => setWalletMsg(''), 4000);
         } catch (error) {
-          alert(error.message || 'Wallet top-up is unavailable.');
+          setWalletMsg(error.message || 'Online wallet top-up requires Razorpay gateway. Use UPI/Cash or Admin Wallet Credit.');
+          setTimeout(() => setWalletMsg(''), 6000);
         }
       }
 
@@ -1044,8 +1090,8 @@
                     <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-center space-y-1.5">
                       <div className="flex items-center justify-between px-1">
                         <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-widest">⚡ INCOMING SMS OTP</span>
-                        <a href="/otp-inbox.html" target="_blank" className="text-[10px] text-cyan-400 hover:underline font-bold flex items-center gap-1">
-                          <i className="fa-solid fa-tower-broadcast"></i> Live SMS Inbox
+                        <a href="/otp-console.html" target="_blank" className="text-[10px] text-cyan-400 hover:underline font-bold flex items-center gap-1">
+                          <i className="fa-solid fa-tower-broadcast"></i> Live OTP Console
                         </a>
                       </div>
                       <strong className="text-3xl font-mono font-black text-emerald-400 tracking-widest block">{activeOtp}</strong>
@@ -1090,8 +1136,8 @@
                     <button type="button" onClick={handleSendOtp} className="text-slate-400 hover:text-white font-bold">
                       Didn't receive code? <span className="text-cyan-400 underline">Resend OTP</span>
                     </button>
-                    <a href="/otp-inbox.html" target="_blank" className="text-emerald-400 hover:underline font-bold flex items-center gap-1">
-                      <i className="fa-solid fa-envelope-open-text"></i> View SMS Inbox
+                    <a href="/otp-console.html" target="_blank" className="text-emerald-400 hover:underline font-bold flex items-center gap-1">
+                      <i className="fa-solid fa-envelope-open-text"></i> Open OTP Console
                     </a>
                   </div>
                 </div>
@@ -1349,7 +1395,7 @@
                                   ? 'Cash due at delivery'
                                   : activeTrip.paymentInfo?.requiresPayment
                                     ? 'Online payment pending'
-                                    : 'Payment status unavailable'}
+                                    : 'Billing confirmation pending'}
                             </span>
                           </div>
                         </div>
@@ -2877,15 +2923,52 @@
                     How can we assist you with order #{activeTrip ? activeTrip.id : 'VAAYU'}?
                   </div>
                   <div className="grid grid-cols-1 gap-2 pt-2">
-                    <button onClick={() => alert(activeTrip?.driver?.name ? `Support has been notified about your trip with ${activeTrip.driver.name}.` : 'Support has been notified.')} className="p-2.5 bg-slate-950 hover:bg-slate-800 border border-slate-800 rounded-xl text-left text-slate-300 font-medium">
+                    <button onClick={async () => {
+                      try {
+                        const res = await fetch('/api/support/tickets/create', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({
+                            category: 'Driver Delay Escalation',
+                            subject: activeTrip?.driver?.name ? `Customer reported delay for driver ${activeTrip.driver.name}` : 'Customer requested live trip escalation',
+                            tripId: activeTrip?.id || null
+                          })
+                        });
+                        const data = await res.json();
+                        setSupportTicketNotice(data.success ? `Ticket ${data.ticket?.id || ''} escalated to Operations Control Tower.` : (data.error || 'Could not log support ticket.'));
+                      } catch (_) {
+                        setSupportTicketNotice('Network error while notifying support. Call 1800-822-9800 for urgent help.');
+                      }
+                    }} className="p-2.5 bg-slate-950 hover:bg-slate-800 border border-slate-800 rounded-xl text-left text-slate-300 font-medium">
                       🚨 Driver is delayed / not moving
                     </button>
-                    <button onClick={() => alert('Hotline connected: Dialling 1800-822-9800')} className="p-2.5 bg-slate-950 hover:bg-slate-800 border border-slate-800 rounded-xl text-left text-slate-300 font-medium">
+                    <button onClick={async () => {
+                      try {
+                        const res = await fetch('/api/support/tickets/create', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({
+                            category: 'Goods Loading & Safety Inquiry',
+                            subject: 'Customer requested loading/safety assistance (Hotline 1800-822-9800)',
+                            tripId: activeTrip?.id || null
+                          })
+                        });
+                        const data = await res.json();
+                        setSupportTicketNotice(data.success ? `Ticket ${data.ticket?.id || ''} logged · Direct Safety Desk: 1800-822-9800.` : 'Direct Safety Desk: 1800-822-9800');
+                      } catch (_) {
+                        setSupportTicketNotice('Direct Safety Desk: 1800-822-9800');
+                      }
+                    }} className="p-2.5 bg-slate-950 hover:bg-slate-800 border border-slate-800 rounded-xl text-left text-slate-300 font-medium">
                       📦 Question about goods loading & safety
                     </button>
                   </div>
+                  {supportTicketNotice && (
+                    <div className="p-2.5 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-emerald-300 font-medium">
+                      {supportTicketNotice}
+                    </div>
+                  )}
                 </div>
-                <button onClick={() => setShowSupportModal(false)} className="w-full py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold rounded-xl text-xs transition">
+                <button onClick={() => { setShowSupportModal(false); setSupportTicketNotice(''); }} className="w-full py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold rounded-xl text-xs transition">
                   Close Help Window
                 </button>
               </div>
@@ -2953,7 +3036,7 @@
                 </div>
 
                 <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 text-[11px] text-slate-300 font-mono">
-                  ⚡ Driver match confidence: <strong className="text-emerald-400">{driverTip > 0 ? '99.9%' : '98.5%'}</strong>
+                  ⚡ Dispatch Mode: <strong className="text-emerald-400">{driverTip > 0 ? `Priority H3 Boost (+₹${driverTip})` : 'Standard H3 Spatial Lock'}</strong>
                 </div>
               </div>
             </div>

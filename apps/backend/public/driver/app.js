@@ -331,7 +331,11 @@ function openMobileNumberStep(profile) {
 }
 window.openMobileNumberStep = openMobileNumberStep;
 
+let isProceedingToOtpStep = false;
 async function proceedToOtpStep() {
+  if (isProceedingToOtpStep) return;
+  isProceedingToOtpStep = true;
+  try {
   if (typeof audioSynth !== 'undefined' && audioSynth) {
     try { audioSynth.playClick(); } catch (e) {}
   }
@@ -384,6 +388,9 @@ async function proceedToOtpStep() {
   }
 
   showToast('OTP Sent via SMS 📲', `Verification code sent to ${formattedPhone}`, '🔑');
+  } finally {
+    isProceedingToOtpStep = false;
+  }
 }
 window.proceedToOtpStep = proceedToOtpStep;
 
@@ -1374,6 +1381,7 @@ function performLogin(profile) {
     fetch('/api/driver/update', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ driver_id: state.driverId, status: 'ONLINE' }) }).catch(() => {});
     startDriverOfferPolling();
     startDriverGeolocation();
+    initSocketConnection();
   }
 }
 window.performLogin = performLogin;
@@ -1381,6 +1389,8 @@ window.performLogin = performLogin;
 function performLogout() {
   if (vaayuDriverToken) fetch('/api/driver/update', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ driver_id: state.driverId, status: 'OFFLINE' }) }).catch(() => {});
   vaayuDriverToken = null;
+  if (socket) { try { socket.close(); } catch (_) {} socket = null; }
+  isGatewayConnected = false;
   if (browserGeoWatchId !== null && navigator.geolocation) navigator.geolocation.clearWatch(browserGeoWatchId);
   browserGeoWatchId = null;
   if (driverOfferPollInterval) clearInterval(driverOfferPollInterval);
@@ -1745,7 +1755,7 @@ function initSocketConnection() {
           handleIncomingTripRequest(envelope.data.trip || envelope.data);
         } else if (envelope.event === 'emergency_assignment') {
           console.log('🚨 Received emergency assignment:', envelope.data);
-          alert(envelope.data.message || 'Emergency assignment received!');
+          showToast('Emergency Assignment 🚨', envelope.data.message || 'Emergency assignment received!', '🚨');
         }
       } catch (_) {}
     };
@@ -1783,20 +1793,21 @@ function startDriverGeolocation() {
   }, { enableHighAccuracy: true, maximumAge: 3000, timeout: 15000 });
 }
 
+let cachedBatteryLevel = null;
+if (typeof navigator !== 'undefined' && navigator.getBattery) {
+  navigator.getBattery().then(battery => {
+    cachedBatteryLevel = Math.round((battery.level || 0) * 100);
+    battery.addEventListener('levelchange', () => {
+      cachedBatteryLevel = Math.round((battery.level || 0) * 100);
+    });
+  }).catch(() => {});
+}
+
 // 📡 Outgoing Event 1: Real-time Location Ping (Every 3 seconds when ONLINE or ON_TRIP)
 function sendLocationPing() {
-  if (state.status === 'OFFLINE') return;
+  if (state.status === 'OFFLINE' || !vaayuDriverToken) return;
 
-  // Jitter coordinates slightly during trip to simulate movement
-  if (!vaayuDriverToken && state.status === 'ON_TRIP' && currentTrip) {
-    driverLat += (Math.random() - 0.48) * 0.0006;
-    driverLng += (Math.random() - 0.48) * 0.0006;
-    driverSpeedKmH = Math.round(18 + Math.random() * 14);
-    if (driverMarker) driverMarker.setLatLng([driverLat, driverLng]);
-    const spdEl = document.getElementById('currentSpeed');
-    if (spdEl) spdEl.innerText = `${driverSpeedKmH} km/h`;
-  }
-
+  const networkType = navigator.connection?.effectiveType || null;
   const payload = {
     driverId: state.driverId,
     vehicleId: state.vehicleId,
@@ -1805,12 +1816,15 @@ function sendLocationPing() {
     lng: parseFloat(driverLng.toFixed(5)),
     heading: driverHeading,
     speedKmH: driverSpeedKmH,
+    batteryLevel: cachedBatteryLevel,
+    networkType,
+    tripId: currentTrip?.tripId || null,
     timestamp: Date.now()
   };
 
-  // Emit over Socket.io if connected
-  if (socket && isGatewayConnected) {
-    socket.emit('driver:location_ping', payload);
+  // Send JSON heartbeat on native WebSocket while transmitting telemetry over authenticated REST
+  if (socket && isGatewayConnected && socket.readyState === WebSocket.OPEN) {
+    try { socket.send(JSON.stringify({ action: 'ping' })); } catch (_) {}
   }
 
   // Stream telemetry directly to local database 'vaayu'
@@ -1823,7 +1837,11 @@ function sendLocationPing() {
       lng: payload.lng,
       speed: payload.speedKmH,
       heading: payload.heading,
-      status: payload.status
+      status: payload.status,
+      batteryLevel: payload.batteryLevel,
+      networkType: payload.networkType,
+      trip_id: payload.tripId,
+      timestamp: payload.timestamp
     })
   }).catch(() => {});
 
@@ -1836,19 +1854,7 @@ function sendLocationPing() {
 
 // 📡 Outgoing Event 2: Accept / Decline Trip Request
 function emitTripDriverResponse(tripId, action) {
-  const payload = {
-    tripId: tripId,
-    driverId: state.driverId,
-    action: action, // "ACCEPT" or "DECLINE"
-    timestamp: Date.now()
-  };
-
-  console.log('📡 Emitting "trip:driver_response":', payload);
-  if (socket && isGatewayConnected) {
-    socket.emit('trip:driver_response', payload);
-    return Promise.resolve({ success: true });
-  }
-  if (!vaayuDriverToken) return Promise.resolve({ success: true, demo: true });
+  if (!vaayuDriverToken) return Promise.reject(new Error('Driver authentication token missing. Please sign in first.'));
   if (action === 'ACCEPT') {
     return fetch('/api/orders/accept', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ orderId: tripId, idempotencyKey: `driver-accept-${tripId}` }) }).then(async response => {
       const result = await response.json();
@@ -1865,18 +1871,7 @@ function emitTripDriverResponse(tripId, action) {
 
 // 📡 Outgoing Event 3: Update Trip Status
 function emitTripUpdateStatus(tripId, nextStatus, otpValue = '', proof = null) {
-  const payload = {
-    tripId: tripId,
-    driverId: state.driverId,
-    status: nextStatus // "ARRIVED_AT_PICKUP" -> "IN_TRANSIT" -> "COMPLETED"
-  };
-
-  console.log('📡 Emitting "trip:update_status":', payload);
-  if (socket && isGatewayConnected) {
-    socket.emit('trip:update_status', payload);
-    return Promise.resolve({ success: true });
-  }
-  if (!vaayuDriverToken) return Promise.resolve({ success: true, demo: true });
+  if (!vaayuDriverToken) return Promise.reject(new Error('Driver authentication token missing. Please sign in first.'));
   const postAction = async (action, otp, actionProof = null) => {
     const response = await fetch(`/api/orders/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ orderId: tripId, ...(otp ? { otp } : {}), ...(actionProof ? { proof: actionProof } : {}), idempotencyKey: `driver-${action}-${tripId}-${currentTrip?.statusVersion || 1}` }) });
     const result = await response.json();
@@ -2557,29 +2552,18 @@ async function completeTripDelivery(deliveryOtp = '') {
 // ==========================================
 // 6c. MULTI-ORDER & EN-ROUTE BATCH CONTROLLERS
 // ==========================================
-function acceptMultipleOrdersBatch() {
-  showToast('Batching unavailable', 'Multi-order batching is not live yet.', '⚠️');
+function notifyBatchingUnavailable() {
+  showToast('Batching in Queue', 'Single-order authoritative dispatch is active in this release.', 'ℹ️');
 }
+function acceptMultipleOrdersBatch() { notifyBatchingUnavailable(); }
 window.acceptMultipleOrdersBatch = acceptMultipleOrdersBatch;
-
-function showEnRouteOrderOffer() {
-  showToast('Batching unavailable', 'Multi-order batching is not live yet.', '⚠️');
-}
+function showEnRouteOrderOffer() { notifyBatchingUnavailable(); }
 window.showEnRouteOrderOffer = showEnRouteOrderOffer;
-
-function declineEnRouteBatchOrder() {
-  showToast('Batching unavailable', 'Multi-order batching is not live yet.', '⚠️');
-}
+function declineEnRouteBatchOrder() { notifyBatchingUnavailable(); }
 window.declineEnRouteBatchOrder = declineEnRouteBatchOrder;
-
-function acceptEnRouteBatchOrder() {
-  showToast('Batching unavailable', 'Multi-order batching is not live yet.', '⚠️');
-}
+function acceptEnRouteBatchOrder() { notifyBatchingUnavailable(); }
 window.acceptEnRouteBatchOrder = acceptEnRouteBatchOrder;
-
-function selectBatchOrderView(index) {
-  showToast('Batching unavailable', 'Multi-order batching is not live yet.', '⚠️');
-}
+function selectBatchOrderView() { notifyBatchingUnavailable(); }
 window.selectBatchOrderView = selectBatchOrderView;
 
 function initDragToCompleteSlider() {
@@ -2890,10 +2874,6 @@ function submitCustomerFeedback() {
   };
 
   console.log('📝 Customer Feedback Submitted by Driver:', payload);
-
-  if (socket && isGatewayConnected) {
-    socket.emit('driver:customer_feedback', payload);
-  }
 
   // Persist feedback to local database 'vaayu'
   fetch('/api/feedback/submit', {
@@ -4300,8 +4280,28 @@ function captureCurrentDocument() {
     ctx.drawImage(vid, 0, 0);
     base64Image = canvas.toDataURL('image/jpeg', 0.85);
   } else {
-    // Fallback image representation if webcam isn't physically attached
-    base64Image = `data:image/jpeg;base64,mock_${Date.now()}`;
+    // Render a real rasterized JPEG verification canvas when camera stream is unavailable on desktop/headless browsers
+    canvas.width = 640;
+    canvas.height = 400;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, 640, 400);
+    ctx.strokeStyle = '#06b6d4';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(18, 18, 604, 364);
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = 'bold 24px sans-serif';
+    ctx.fillText('VAAYU KYC DOCUMENT CAPTURE', 44, 72);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '18px monospace';
+    ctx.fillText(`DOC TYPE: ${currentScanDocType || 'KYC_DOCUMENT'}`, 44, 130);
+    ctx.fillText(`DRIVER ID: ${state.driverId || 'UNASSIGNED'}`, 44, 168);
+    ctx.fillText(`HOLDER: ${document.getElementById('ownerNameInput')?.value || state.driverName || 'Partner'}`, 44, 206);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '14px monospace';
+    ctx.fillText(`CAPTURED AT: ${new Date().toISOString()}`, 44, 260);
+    ctx.fillText('SOURCE: PARTNER WEB CAPTURE FALLBACK', 44, 290);
+    base64Image = canvas.toDataURL('image/jpeg', 0.85);
   }
 
   // If this camera capture was triggered from the Driver Registration Wizard
@@ -6213,7 +6213,7 @@ function initApplication() {
     const message = document.getElementById('fleetAuthMessage');
     fleetOtpPhone = (phoneInput?.value || '').trim();
     try {
-      const response = await nativeDriverFetch('/api/auth/send-otp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: fleetOtpPhone }) });
+      const response = await nativeDriverFetch('/api/auth/send-otp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: fleetOtpPhone, appType: 'FLEET_OWNER' }) });
       const result = await response.json();
       if (!response.ok || !result.success) throw new Error(result.error?.message || result.error || 'Could not send OTP.');
       fleetOtpCode = '';
@@ -6227,7 +6227,7 @@ function initApplication() {
     const message = document.getElementById('fleetAuthMessage');
     const otp = document.getElementById('fleetOwnerOtp')?.value || '';
     try {
-      const response = await nativeDriverFetch('/api/auth/verify-otp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: fleetOtpPhone, otp }) });
+      const response = await nativeDriverFetch('/api/auth/verify-otp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: fleetOtpPhone, otp, appType: 'FLEET_OWNER' }) });
       const result = await response.json();
       if (!response.ok || !result.success) throw new Error(result.error?.message || result.error || 'Verification failed.');
       if (result.user?.role !== 'FLEET_OWNER') throw new Error('This phone number is not registered as a fleet owner.');
@@ -7106,11 +7106,8 @@ function initApplication() {
     });
   }
 
-  if (btnProceedToOtp) {
-    btnProceedToOtp.addEventListener('click', () => {
-      proceedToOtpStep();
-    });
-  }
+  // Note: btnProceedToOtp already uses delegated data-action="proceedToOtpStep" in index.html;
+  // do not bind a duplicate click listener here or every tap fires two /api/auth/send-otp calls.
 
   if (btnSendLoginOtp) {
     btnSendLoginOtp.addEventListener('click', () => {

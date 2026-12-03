@@ -16,7 +16,7 @@ const PUBLIC_ROOT = path.resolve(BACKEND_ROOT, 'public');
 const REJECTION_PROOFS = path.resolve(BACKEND_ROOT, 'private_uploads', 'rejection_proofs');
 
 function createDriverPartnerRoutes({
-  db, dispatchService, driverLocationService, redisLockManager, documentOcrProvider, deliveryStateMachine, DELIVERY_STATES,
+  db, dispatchService, driverLocationService, websocketService, redisLockManager, documentOcrProvider, deliveryStateMachine, DELIVERY_STATES,
   enforceSecurityChecks, enforceDriverAccess, parseJsonBody
 }) {
   const kycOrchestrator = new KycVerificationOrchestrator({ db });
@@ -260,7 +260,21 @@ function createDriverPartnerRoutes({
         if (!await enforceDriverAccess(req, res, data.driver_id, 'driver:telemetry')) return;
         if (data.lat === undefined || data.lng === undefined) { res.writeHead(400, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ success: false, error: 'lat and lng are required' })); }
         data.driver_id = req.authorizedDriverId;
-        const telemetryResult = await driverLocationService.updateDriverLocation(data.driver_id, { lat: data.lat, lng: data.lng, speed: data.speed, bearing: data.heading ?? data.bearing, accuracy: data.accuracy, timestamp: data.timestamp, status: data.status, tripId: data.trip_id || data.tripId });
+        const telemetryPayload = {
+          lat: data.lat,
+          lng: data.lng,
+          speed: data.speed,
+          bearing: data.heading ?? data.bearing,
+          accuracy: data.accuracy,
+          batteryLevel: data.batteryLevel ?? data.battery_level,
+          networkType: data.networkType ?? data.network_type,
+          timestamp: data.timestamp,
+          status: data.status,
+          tripId: data.trip_id || data.tripId
+        };
+        const telemetryResult = websocketService && typeof websocketService.handleDriverLocationPing === 'function'
+          ? await websocketService.handleDriverLocationPing(data.driver_id, telemetryPayload)
+          : await driverLocationService.updateDriverLocation(data.driver_id, telemetryPayload);
         if (!telemetryResult.success) { res.writeHead(422, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ success: false, error: telemetryResult.reason || 'Telemetry rejected' })); }
         const resData = db.logTelemetry ? db.logTelemetry(data.driver_id, data.lat, data.lng, data.speed, data.heading ?? data.bearing, data.status) : { success: false, error: { code: 'FEATURE_UNAVAILABLE', message: 'This feature is not available on this server.' } };
         if (db.updateDriverProfile) { const current = (db.getDrivers() || []).find(driver => driver.id === data.driver_id); const nextStatus = ['ONLINE', 'OFFLINE', 'ON_TRIP'].includes(data.status) ? data.status : current?.status; db.updateDriverProfile(data.driver_id, { currentLat: Number(data.lat), currentLng: Number(data.lng), ...(nextStatus ? { status: nextStatus } : {}) }); }

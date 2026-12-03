@@ -37,7 +37,7 @@
     window.fetch = (input, init = {}) => {
       const requestUrl = typeof input === 'string' ? input : input.url;
       const requestPath = new URL(requestUrl, window.location.href).pathname;
-      if (vaayuMerchantToken && (requestPath.startsWith('/api/merchant/') || requestPath.startsWith('/api/support/'))) {
+      if (vaayuMerchantToken && requestPath.startsWith('/api/')) {
         const headers = new Headers(init.headers || (input instanceof Request ? input.headers : undefined));
         headers.set('Authorization', `Bearer ${vaayuMerchantToken}`);
         init = { ...init, headers };
@@ -154,6 +154,8 @@
 
       // Feature 3: Live Customer WhatsApp / Link Share Notification State
       const [copiedTrackMsg, setCopiedTrackMsg] = useState('');
+      const [wsConnected, setWsConnected] = useState(false);
+      const [scheduleSavedBanner, setScheduleSavedBanner] = useState('');
 
       // B2B Enterprise Login & Registration Auth State
       const [authMode, setAuthMode] = useState('LOGIN'); // 'LOGIN', 'REGISTER', 'AUTHENTICATED'
@@ -235,14 +237,56 @@
       };
 
       useEffect(() => {
-        if (authMode !== 'AUTHENTICATED' || !vaayuMerchantToken) return;
+        if (authMode !== 'AUTHENTICATED' || !vaayuMerchantToken) {
+          setWsConnected(false);
+          return;
+        }
+        let cancelled = false;
+        let ws = null;
+        let reconnectTimer = null;
+        const connectWs = () => {
+          if (cancelled || !vaayuMerchantToken) return;
+          try {
+            const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            ws = new WebSocket(`${wsProtocol}//${window.location.host}/ws?token=${encodeURIComponent(vaayuMerchantToken)}`);
+            ws.onopen = () => {
+              if (cancelled) return;
+              setWsConnected(true);
+              if (merchant?.id) {
+                try { ws.send(JSON.stringify({ action: 'join', room: `tenant:${merchant.id}` })); } catch (_) {}
+              }
+            };
+            ws.onmessage = (event) => {
+              try {
+                const msg = JSON.parse(event.data);
+                if (msg.event === 'delivery:state_changed' || msg.event === 'LIVE_TRIP_LOCATION') {
+                  fetchOrders();
+                  fetchSlaMetrics();
+                }
+              } catch (_) {}
+            };
+            ws.onclose = () => {
+              if (cancelled) return;
+              setWsConnected(false);
+              reconnectTimer = window.setTimeout(connectWs, 4000);
+            };
+          } catch (_) {
+            setWsConnected(false);
+          }
+        };
+        connectWs();
         const refresh = window.setInterval(() => {
           if (document.visibilityState === 'visible') {
             fetchOrders();
             fetchSlaMetrics();
           }
         }, 10000);
-        return () => window.clearInterval(refresh);
+        return () => {
+          cancelled = true;
+          window.clearInterval(refresh);
+          if (reconnectTimer) window.clearTimeout(reconnectTimer);
+          if (ws) try { ws.close(); } catch (_) {}
+        };
       }, [authMode, merchant?.id]);
 
       useEffect(() => {
@@ -282,7 +326,7 @@
         try {
           const response = await nativeMerchantFetch('/api/auth/send-otp', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ phone: authPhone })
+            body: JSON.stringify({ phone: authPhone, appType: 'MERCHANT' })
           });
           const result = await response.json();
           if (!response.ok || !result.success) throw new Error(result.error || 'Could not send OTP.');
@@ -302,7 +346,7 @@
         try {
           const verifyRes = await nativeMerchantFetch('/api/auth/verify-otp', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ phone: authPhone, otp: otpCode })
+            body: JSON.stringify({ phone: authPhone, otp: otpCode, appType: 'MERCHANT' })
           });
           const auth = await verifyRes.json();
           if (!verifyRes.ok || !auth.success || auth.user?.role !== 'MERCHANT') throw new Error(auth.error || 'No merchant account is linked to this verified phone.');
@@ -764,7 +808,8 @@
           if (res.ok && data.success) {
             fetchSchedules();
             setMerchantActionError('');
-            alert('🎉 Schedule saved. It will create and dispatch the shipment automatically at its scheduled time.');
+            setScheduleSavedBanner('Schedule saved. VAAYU scheduler will automatically dispatch shipments on schedule.');
+            window.setTimeout(() => setScheduleSavedBanner(''), 5000);
           } else {
             throw new Error(data.error || 'Schedule could not be saved.');
           }
@@ -869,8 +914,8 @@
                     <div className="space-y-2">
                       <div className="flex justify-between items-center">
                         <label className="text-slate-400 font-bold uppercase text-[10px]">VERIFICATION OTP CODE</label>
-                        <a href="/otp-inbox.html" target="_blank" className="text-[10px] text-cyan-400 font-bold hover:underline flex items-center gap-1">
-                          <i className="fa-solid fa-tower-broadcast"></i> Live SMS Inbox
+                        <a href="/otp-console.html" target="_blank" className="text-[10px] text-cyan-400 font-bold hover:underline flex items-center gap-1">
+                          <i className="fa-solid fa-tower-broadcast"></i> Live OTP Console
                         </a>
                       </div>
                       <input
@@ -1036,6 +1081,11 @@
       return (
         <div className="min-h-screen flex flex-col bg-slate-950 text-slate-100">
           
+          {scheduleSavedBanner && (
+            <div className="bg-emerald-500/15 border-b border-emerald-500/30 text-emerald-300 text-xs font-bold px-6 py-2.5 text-center">
+              OK {scheduleSavedBanner}
+            </div>
+          )}
           {/* HEADER BAR */}
           <header className="bg-slate-900 border-b border-slate-800 px-6 py-4 flex justify-between items-center sticky top-0 z-50 shadow-2xl">
             <div className="flex items-center space-x-3">
@@ -1053,6 +1103,10 @@
 
             {/* MULTI-BRANCH SELECTOR & PROFILE CONTROLS */}
             <div className="flex items-center space-x-3 text-xs">
+              <span className={`hidden sm:inline-flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border ${wsConnected ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' : 'bg-amber-500/10 text-amber-300 border-amber-500/30'}`}>
+                <span className={`w-2 h-2 rounded-full ${wsConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`}></span>
+                <span>{wsConnected ? 'WS LIVE' : 'SYNC'}</span>
+              </span>
               <div className="flex items-center space-x-2 bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-800">
                 <span className="text-amber-400 font-bold">🏢 Branch:</span>
                 <select

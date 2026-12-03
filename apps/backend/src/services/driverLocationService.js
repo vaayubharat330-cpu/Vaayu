@@ -114,6 +114,18 @@ class DriverLocationService {
       ? (requestedTripId || null)
       : (existing ? existing.currentTripId : null);
 
+    const parsedBattery = Number(telemetryData.batteryLevel);
+    const batteryLevel = Number.isFinite(parsedBattery) && parsedBattery >= 0 && parsedBattery <= 100
+      ? Math.round(parsedBattery)
+      : (existing?.batteryLevel ?? null);
+    const networkType = typeof telemetryData.networkType === 'string' && telemetryData.networkType.trim()
+      ? telemetryData.networkType.trim().slice(0, 24)
+      : (existing?.networkType ?? null);
+    const nextStatus = requestedTripId ? 'ON_TRIP' : (status || 'ONLINE');
+    const shiftStartedAt = nextStatus === 'OFFLINE'
+      ? null
+      : (existing?.shiftStartedAt || new Date(serverReceivedAt).toISOString());
+
     const updatedRecord = {
       driverId,
       name: usableIdentityValue(telemetryData.name) ? String(telemetryData.name).trim() : (usableIdentityValue(existing?.name) ? existing.name : `Driver ${driverId}`),
@@ -125,7 +137,10 @@ class DriverLocationService {
       bearingConfidence,
       speed: validation.speed,
       accuracy: validation.accuracy,
-      status: requestedTripId ? 'ON_TRIP' : (status || 'ONLINE'),
+      batteryLevel,
+      networkType,
+      shiftStartedAt,
+      status: nextStatus,
       livenessState: 'HEALTHY',
       currentTripId,
       lastPingMs: deviceGeneratedMs,

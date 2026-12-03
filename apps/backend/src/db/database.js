@@ -236,12 +236,14 @@ if (SQLITE_ENABLED) {
   }
 }
 
-const PG_STORE_ENABLED = ['postgres', 'postgresql'].includes(String(process.env.PERSISTENCE_PROVIDER || '').toLowerCase());
+function isPgStoreEnabled() {
+  return ['postgres', 'postgresql'].includes(String(process.env.PERSISTENCE_PROVIDER || '').toLowerCase());
+}
 let pgStore = null;
 
 // Loads the PostgreSQL store before the server accepts traffic. Call once at startup.
 async function initPersistence() {
-  if (!PG_STORE_ENABLED) return;
+  if (!isPgStoreEnabled()) return;
   const { PgBackedStore } = require('./pgBackedStore');
   if (!process.env.DATABASE_URL) throw new Error('PERSISTENCE_PROVIDER=postgres requires DATABASE_URL.');
   pgStore = new PgBackedStore(process.env.DATABASE_URL);
@@ -259,6 +261,39 @@ async function waitForCommit() {
 
 function hasPendingWrites() {
   return pgStore ? pgStore.hasPending() : false;
+}
+
+async function checkPersistenceHealth() {
+  if (isPgStoreEnabled()) {
+    if (!pgStore || !pgStore.remote || !pgStore.remote.pool) {
+      return { healthy: false, provider: 'postgres', error: 'PostgreSQL store is not initialized.' };
+    }
+    let timerId;
+    try {
+      await Promise.race([
+        pgStore.remote.pool.query('SELECT 1'),
+        new Promise((_, reject) => {
+          timerId = setTimeout(() => reject(new Error('PostgreSQL health check timed out')), 2000);
+          if (typeof timerId.unref === 'function') timerId.unref();
+        }),
+      ]);
+      return { healthy: true, provider: 'postgres' };
+    } catch (error) {
+      return { healthy: false, provider: 'postgres', error: error.message };
+    } finally {
+      if (timerId) clearTimeout(timerId);
+    }
+  }
+  if (SQLITE_ENABLED) {
+    try {
+      if (!sqliteDatabase) return { healthy: false, provider: 'sqlite', error: 'SQLite database is not initialized.' };
+      sqliteDatabase.prepare('SELECT 1').get();
+      return { healthy: true, provider: 'sqlite' };
+    } catch (error) {
+      return { healthy: false, provider: 'sqlite', error: error.message };
+    }
+  }
+  return { healthy: fs.existsSync(DB_FILE), provider: 'json-file' };
 }
 
 function readDb() {
@@ -334,6 +369,7 @@ module.exports = {
   shutdownPersistence,
   waitForCommit,
   hasPendingWrites,
+  checkPersistenceHealth,
   getActiveRepository,
   jsonRepo,
   postgresRepo,
@@ -1375,7 +1411,8 @@ module.exports = {
       return list.filter(m => m.id === merchantId);
     }
     if (phone) {
-      return list.filter(m => m.phone === phone || (m.phone || '').replace(/\D/g, '') === phone.replace(/\D/g, ''));
+      const normPhone = String(phone).replace(/\D/g, '').slice(-10);
+      return list.filter(m => m.phone === phone || (normPhone.length === 10 && String(m.phone || '').replace(/\D/g, '').slice(-10) === normPhone));
     }
     return list;
   },

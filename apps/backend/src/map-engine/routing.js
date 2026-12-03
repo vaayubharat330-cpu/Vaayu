@@ -623,6 +623,9 @@ class RoutingService {
       const driverLat = (driverTelemetry && driverTelemetry.lat) ? driverTelemetry.lat : (trip.driver ? trip.driver.currentLat : trip.pickupLat);
       const driverLng = (driverTelemetry && driverTelemetry.lng) ? driverTelemetry.lng : (trip.driver ? trip.driver.currentLng : trip.pickupLng);
 
+      if (!isValidCoordinate(driverLat, driverLng) || !isValidCoordinate(trip.pickupLat, trip.pickupLng)) {
+        return { success: false, orderId: trip.id, status, phase: 'PICKUP', error: 'Invalid route coordinates', lastUpdated: new Date().toISOString() };
+      }
       const pickupRoute = await this.calculateRoute(driverLat, driverLng, trip.pickupLat, trip.pickupLng, [], { vehicleId });
       
       return {
@@ -644,6 +647,9 @@ class RoutingService {
 
     // 2. At Pickup Phase (DRIVER_AT_PICKUP, PICKUP_CONFIRMED)
     if (['DRIVER_AT_PICKUP', 'PICKUP_CONFIRMED'].includes(status)) {
+      if (!isValidCoordinate(trip.pickupLat, trip.pickupLng) || !isValidCoordinate(trip.dropLat, trip.dropLng)) {
+        return { success: false, orderId: trip.id, status, phase: 'AT_PICKUP', error: 'Invalid route coordinates', lastUpdated: new Date().toISOString() };
+      }
       const deliveryRoute = await this.calculateRoute(trip.pickupLat, trip.pickupLng, trip.dropLat, trip.dropLng, trip.intermediateStops || [], { vehicleId });
 
       return {
@@ -668,6 +674,9 @@ class RoutingService {
       const driverLat = (driverTelemetry && driverTelemetry.lat) ? driverTelemetry.lat : trip.pickupLat;
       const driverLng = (driverTelemetry && driverTelemetry.lng) ? driverTelemetry.lng : trip.pickupLng;
 
+      if (!isValidCoordinate(driverLat, driverLng) || !isValidCoordinate(trip.dropLat, trip.dropLng)) {
+        return { success: false, orderId: trip.id, status, phase: 'DELIVERY', error: 'Invalid route coordinates', lastUpdated: new Date().toISOString() };
+      }
       const remainingRoute = await this.calculateRoute(driverLat, driverLng, trip.dropLat, trip.dropLng, [], { vehicleId });
 
       return {

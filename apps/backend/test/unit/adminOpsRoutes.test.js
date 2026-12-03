@@ -48,3 +48,35 @@ test('healthy driver telemetry contributes to online fleet totals and filters', 
   assert.ok(onlineDrivers.body.drivers.some(driver => driver.driverId === 'driver-healthy'));
   assert.ok(!onlineDrivers.body.drivers.some(driver => driver.driverId === 'driver-recently-offline'));
 });
+
+test('active trips endpoint tolerates missing route coordinates without hanging', async () => {
+  const { mapEngine } = require('../../src/map-engine');
+  const handle = createAdminOpsRoutes({
+    db: {
+      getTrips: () => [{
+        id: 'TRIP_BAD_COORDS',
+        status: 'IN_TRANSIT',
+        pickupLat: null,
+        pickupLng: null,
+        dropLat: 17.44,
+        dropLng: 78.38,
+      }],
+    },
+    driverLocationService: { getDriverState: async () => null },
+    redisLockManager: { getDriverLock: async () => null },
+    mapEngine,
+    deliveryStateMachine: { getAuditLogs: () => [] },
+    enforceSecurityChecks: async () => true,
+  });
+
+  let statusCode;
+  let body;
+  await handle({ method: 'GET' }, {
+    writeHead(code) { statusCode = code; },
+    end(value) { body = JSON.parse(value); },
+  }, { pathname: '/api/admin/trips/active', parsedUrl: { query: {} } });
+
+  assert.equal(statusCode, 200);
+  assert.equal(body.count, 1);
+  assert.equal(body.activeTrips[0].liveEta.success, false);
+});

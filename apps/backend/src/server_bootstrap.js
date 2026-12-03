@@ -1,5 +1,12 @@
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
+const envPath = fs.existsSync(path.resolve(__dirname, '../.env'))
+  ? path.resolve(__dirname, '../.env')
+  : path.resolve(process.cwd(), '.env');
+require('dotenv').config({ path: envPath });
+
 // Keep startup reconciliation behind the same persistence barrier as the HTTP server.
 // server_production.js calls db.initPersistence() before listen(); wrapping that method
 // lets restart recovery run only after the authoritative snapshot has been loaded.

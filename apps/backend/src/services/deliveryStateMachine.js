@@ -96,8 +96,12 @@ class DeliveryStateMachine {
       const auditLogRecord = { id: `AUDIT_${Date.now()}_${Math.floor(Math.random() * 1000)}`, orderId: tripId, fromState: currentState, toState: nextState, actorType, actorId, version: newVersion, idempotencyKey, reason: reason || null, timestamp: Date.now(), isoTime: updatedAt, metadata };
       if (!databaseStore.delivery_audit_logs) databaseStore.delivery_audit_logs = []; databaseStore.delivery_audit_logs.push(auditLogRecord); db.saveDb(databaseStore);
       try { await db.waitForCommit(); } catch (error) { logger.error('delivery_transition_persistence_failed', `Order ${tripId} transition was not durably committed`, { orderId: tripId, fromState: currentState, toState: nextState, version: newVersion, error: error.message }); return { success: false, error: { code: 'PERSISTENCE_COMMIT_FAILED', message: 'Delivery state transition could not be durably committed. Retry the same command.' } }; }
-      await websocketService.broadcastToRoom(`trip:${tripId}`, 'delivery:state_changed', { orderId: tripId, fromState: currentState, toState: nextState, actorType, version: newVersion, timestamp: Date.now() });
-      const city = (trip.city || 'hyderabad').toLowerCase(); await websocketService.broadcastToRoom(`fleet:${city}`, 'delivery:state_changed', { orderId: tripId, toState: nextState, driverId: trip.driver ? trip.driver.id : null });
+      const statePayload = { orderId: tripId, fromState: currentState, toState: nextState, actorType, version: newVersion, driverId: trip.driver ? trip.driver.id : null, timestamp: Date.now() };
+      await websocketService.broadcastToRoom(`trip:${tripId}`, 'delivery:state_changed', statePayload);
+      const city = (trip.city || 'hyderabad').toLowerCase(); await websocketService.broadcastToRoom(`fleet:${city}`, 'delivery:state_changed', statePayload);
+      if (trip.customerId) await websocketService.broadcastToRoom(`customer:${trip.customerId}`, 'delivery:state_changed', statePayload);
+      const merchantRoomId = trip.merchantId || trip.merchant_id;
+      if (merchantRoomId) await websocketService.broadcastToRoom(`tenant:${merchantRoomId}`, 'delivery:state_changed', statePayload);
       metricsService.increment('delivery_transition_total'); if (nextState === DELIVERY_STATES.CREATED) metricsService.increment('orders_created_total'); if (nextState === DELIVERY_STATES.DELIVERED) metricsService.increment('orders_completed_total'); if (nextState === DELIVERY_STATES.CANCELLED) metricsService.increment('orders_cancelled_total'); if (nextState === DELIVERY_STATES.FAILED) metricsService.increment('orders_failed_total');
       logger.info('delivery_state_transition', `Order ${tripId} transitioned ${currentState} -> ${nextState}`, { orderId: tripId, fromState: currentState, toState: nextState, actorType, version: newVersion, service: 'state_machine' });
       const responseTrip = { ...dbTrip }; delete responseTrip.deliveryOtp;

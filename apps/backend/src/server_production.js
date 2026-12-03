@@ -108,7 +108,7 @@ const handleBreakdownRoute = createBreakdownRoutes({ db, redisLockManager, webso
 const handleTrackingRoute = createTrackingRoutes({ db });
 const handleKycFleetRoute = createKycFleetRoutes({ db, redisLockManager, driverLocationService, websocketService, enforceSecurityChecks, parseJsonBody });
 const handleAdminContentRoute = createAdminContentRoutes({ db, paymentProvider, notificationProvider, enforceSecurityChecks, parseJsonBody });
-const handleDriverPartnerRoute = createDriverPartnerRoutes({ db, dispatchService, driverLocationService, redisLockManager, documentOcrProvider, deliveryStateMachine, DELIVERY_STATES, enforceSecurityChecks, enforceDriverAccess, parseJsonBody });
+const handleDriverPartnerRoute = createDriverPartnerRoutes({ db, dispatchService, driverLocationService, websocketService, redisLockManager, documentOcrProvider, deliveryStateMachine, DELIVERY_STATES, enforceSecurityChecks, enforceDriverAccess, parseJsonBody });
 const handleAdminCancellationRoute = createAdminCancellationRoutes({ db, paymentProvider, enforceSecurityChecks, parseJsonBody });
 const handlePaymentRoute = createPaymentRoutes({ db, paymentProvider, enforceSecurityChecks, parseJsonBody, validateFields });
 const handleRadarRoute = createRadarRoutes({ db, enforceSecurityChecks });
@@ -224,6 +224,7 @@ async function readBodyOnce(req, res, limit) {
 }
 
 const server = http.createServer(async (req, res) => {
+  try {
   holdResponseUntilCommitted(res);
   await new Promise((resolve) => helmetHandler(req, res, resolve));
   const requestUrl = new URL(req.url, 'http://localhost');
@@ -754,6 +755,15 @@ const server = http.createServer(async (req, res) => {
       res.end(content);
     }
   });
+  } catch (err) {
+    logger.error('http_request_unhandled_error', 'Unhandled error in HTTP router', { url: req.url, method: req.method, error: err?.message || String(err) });
+    if (!res.headersSent) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+    }
+    if (!res.writableEnded) {
+      res.end(JSON.stringify({ success: false, error: 'Internal server error' }));
+    }
+  }
 });
 
 // Slow clients cannot hold sockets open indefinitely. keepAliveTimeout stays below headersTimeout, as Node requires.

@@ -13,12 +13,23 @@ function createAdminOpsRoutes({ db, driverLocationService, redisLockManager, map
       const zoneFilter = (parsedUrl.query.zone || '').toLowerCase();
 
       const dbDrivers = db.getDrivers ? db.getDrivers() : [];
+      const dbVehicles = db.getVehicles ? db.getVehicles() : [];
+      const dbTrips = db.getTrips ? db.getTrips() : [];
+      const vehicleById = new Map(dbVehicles.map(v => [String(v.id), v]));
+      const activeTripByDriverId = new Map();
+      const TERMINAL_TRIP_STATES = new Set(['DELIVERED', 'COMPLETED', 'CANCELLED', 'FAILED']);
+      for (const trip of dbTrips) {
+        if (TERMINAL_TRIP_STATES.has(trip.status)) continue;
+        const assignedId = trip.driver && (trip.driver.id || trip.driver.userId);
+        if (assignedId) activeTripByDriverId.set(String(assignedId), trip);
+      }
       const fleetMap = [];
 
       let onlineCount = 0;
       let degradedCount = 0;
       let staleCount = 0;
       let offlineCount = 0;
+      let totalActiveShiftSec = 0;
 
       for (const dProf of dbDrivers) {
         const driverId = dProf.id || dProf.userId;
@@ -57,6 +68,13 @@ function createAdminOpsRoutes({ db, driverLocationService, redisLockManager, map
 
         // Active lock check.
         const lockInfo = await redisLockManager.getDriverLock(driverId);
+        const vehicle = vehicleById.get(String(dProf.vehicleId));
+        const activeTrip = activeTripByDriverId.get(String(driverId)) || (dProf.userId ? activeTripByDriverId.get(String(dProf.userId)) : null);
+        const shiftStartedMs = telemetry?.shiftStartedAt ? Date.parse(telemetry.shiftStartedAt) : NaN;
+        const shiftDurationSec = !dutyOffline && Number.isFinite(shiftStartedMs)
+          ? Math.max(0, Math.round((Date.now() - shiftStartedMs) / 1000))
+          : 0;
+        totalActiveShiftSec += shiftDurationSec;
 
         fleetMap.push({
           driverId,
@@ -64,8 +82,9 @@ function createAdminOpsRoutes({ db, driverLocationService, redisLockManager, map
           name: dProf.name,
           phone: dProf.phone,
           vehicleId: dProf.vehicleId,
-          vehicleName: dProf.vehicleName,
+          vehicleName: dProf.vehicleName || vehicle?.name || null,
           vehicleNumber: dProf.vehicleNumber,
+          vehicleCapacityKg: vehicle ? Number(vehicle.capacityKg) || 0 : 0,
           rating: dProf.rating || 4.8,
           dutyStatus,
           livenessState,
@@ -74,6 +93,13 @@ function createAdminOpsRoutes({ db, driverLocationService, redisLockManager, map
           bearing: hasTelemetry ? telemetry.bearing : null,
           speed: hasTelemetry ? telemetry.speed : null,
           accuracy: hasTelemetry ? telemetry.accuracy : null,
+          batteryLevel: hasTelemetry ? (telemetry.batteryLevel ?? null) : null,
+          networkType: hasTelemetry ? (telemetry.networkType ?? null) : null,
+          shiftDurationSec,
+          activeOrderId: activeTrip ? activeTrip.id : (telemetry?.currentTripId || null),
+          payloadSummary: activeTrip
+            ? `${activeTrip.goodsCategory || 'Assigned Load'} (${activeTrip.id})`
+            : `0 / ${vehicle ? Number(vehicle.capacityKg) || 0 : 0} kg (Standby)`,
           lastPingMs,
           pingAgeSec: lastPingMs ? Math.max(0, Math.round((Date.now() - lastPingMs) / 1000)) : null,
           locationSource: hasTelemetry ? 'GPS_TELEMETRY' : 'NO_TELEMETRY',
@@ -95,7 +121,8 @@ function createAdminOpsRoutes({ db, driverLocationService, redisLockManager, map
           degradedCount,
           staleCount,
           offlineCount,
-          utilizationPercent
+          utilizationPercent,
+          totalActiveShiftMinutes: Math.round(totalActiveShiftSec / 60)
         },
         drivers: fleetMap
       }));
@@ -118,7 +145,9 @@ function createAdminOpsRoutes({ db, driverLocationService, redisLockManager, map
           telemetry = await driverLocationService.getDriverState(driverId);
         }
 
-        const liveEta = await mapEngine.routing.calculateLiveEta(trip, telemetry);
+        let liveEta = null;
+        try { liveEta = await mapEngine.routing.calculateLiveEta(trip, telemetry); }
+        catch (err) { liveEta = { success: false, orderId: trip.id, status: trip.status, error: err.message }; }
         const auditLogs = deliveryStateMachine.getAuditLogs(trip.id);
         const lockInfo = (trip.driver && trip.driver.id) ? await redisLockManager.getDriverLock(trip.driver.id) : null;
 

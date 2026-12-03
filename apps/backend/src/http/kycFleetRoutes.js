@@ -13,6 +13,8 @@ function createKycFleetRoutes({ db, redisLockManager, driverLocationService, web
       const fleetOwnerFilter = parsedUrl.query.fleetOwnerId || null;
 
       const allDrivers = db.getDrivers ? db.getDrivers() : [];
+      const allVehicles = db.getVehicles ? db.getVehicles() : [];
+      const vehicleById = new Map(allVehicles.map(v => [String(v.id), v]));
       const allDocs = db.getDriverDocuments ? db.getDriverDocuments() : [];
 
       const enrichedDrivers = allDrivers.filter(d => {
@@ -24,8 +26,11 @@ function createKycFleetRoutes({ db, redisLockManager, driverLocationService, web
         const driverId = d.id || d.userId;
         const docs = allDocs.filter(doc => doc.driverId === driverId || doc.driverId === d.id);
         const kycSummary = db.getKycSummary ? db.getKycSummary(driverId) : {};
+        const vehicle = vehicleById.get(String(d.vehicleId));
         return {
           ...d,
+          vehicleName: d.vehicleName || vehicle?.name || null,
+          vehicleCapacityKg: vehicle ? Number(vehicle.capacityKg) || 0 : null,
           documents: docs,
           kycSummary
         };
